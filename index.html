@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verdi herb box: interactive test</title>
+<style>
+  :root { --bg:#F4EFE6; --ink:#3A3A36; --soft:#77726a; --oak:#C9A47A; --sage:#8FA58A; --line:#e0d8cb; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--ink);
+    font: 14px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  canvas { display:block; }
+  .ui { position:fixed; z-index:5; }
+  #topbar { top:12px; left:12px; display:flex; gap:8px; align-items:center; }
+  button { font:inherit; color:var(--ink); background:rgba(244,239,230,.92); border:1px solid #cfc6b6;
+    border-radius:999px; padding:7px 14px; cursor:pointer; }
+  button:hover { background:#fff; }
+  button.primary { background:var(--ink); color:var(--bg); border-color:var(--ink); }
+  #legend { bottom:12px; left:12px; color:var(--soft); background:rgba(244,239,230,.85); padding:6px 12px;
+    border-radius:999px; font-size:12.5px; }
+  #loading { inset:0; display:grid; place-items:center; font-size:16px; color:var(--soft); background:var(--bg); }
+  #phonePanel { right:16px; top:50%; transform:translateY(-50%); width:min(300px, 28vw); display:none; }
+  #phonePanel .frame { position:relative; border-radius:38px; background:#1b1b1c; padding:9px; box-shadow:0 12px 40px rgba(0,0,0,.25); }
+  #phonePanel img { width:100%; display:block; border-radius:30px; }
+  #phonePanel .hot { position:absolute; cursor:pointer; border-radius:999px; }
+  #phonePanel .hot:hover { outline:2px solid rgba(143,165,138,.8); }
+  #phonePanel .close { position:absolute; top:-12px; right:-12px; padding:4px 10px; }
+  #fac { top:12px; right:12px; width:300px; max-height:calc(100% - 24px); overflow:auto; display:none;
+    background:rgba(244,239,230,.97); border:1px solid #cfc6b6; border-radius:14px; padding:12px 14px; }
+  #fac h3 { margin:0 0 6px; font-size:15px; }
+  #fac .row { display:flex; gap:6px; align-items:center; margin:6px 0; flex-wrap:wrap; }
+  #fac input, #fac select { font:inherit; padding:4px 8px; border:1px solid #cfc6b6; border-radius:8px; background:#fff; }
+  #fac .task { border-top:1px solid var(--line); padding-top:8px; margin-top:8px; }
+  #fac .task b { display:block; }
+  #fac .muted { color:var(--soft); font-size:12px; }
+  #fac button { padding:4px 10px; font-size:12.5px; }
+  #fac .t { font-variant-numeric: tabular-nums; }
+  #toast { left:50%; bottom:56px; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:7px 14px;
+    border-radius:999px; opacity:0; transition:opacity .3s; pointer-events:none; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="loading" class="ui">Loading the Verdi herb box…</div>
+<div id="topbar" class="ui">
+  <button id="resetView">Reset view</button>
+  <span id="vrSlot"></span>
+</div>
+<div id="legend" class="ui">Left-click: use or drag · Right-drag: look around · Scroll: zoom</div>
+<div id="phonePanel" class="ui"><div class="frame"><div style="position:relative"><img id="phoneImg" alt="Phone screen"><div id="phoneHots"></div></div></div><button class="close" id="phoneClose">×</button></div>
+<div id="toast" class="ui"></div>
+
+<div id="fac" class="ui">
+  <h3>Facilitator</h3>
+  <div class="muted">Press F to hide or show. The tester shouldn't see this panel.</div>
+  <div class="row">Variant <b id="facVariant"></b> <button id="swapVariant">Switch to other</button></div>
+  <div class="row">Tester <input id="tester" size="8" placeholder="ID"> <button id="resetScene">Reset scene</button></div>
+  <div class="row">Water <span id="facLevel" class="t"></span> · Light <span id="facLight"></span> · Harvested <span id="facHarvest">0</span></div>
+  <div id="tasks"></div>
+  <div class="task"><b>Extras (optional features)</b>
+    <div class="row"><button id="harvestMode">Harvest mode: off</button><button id="timelapse">Time-lapse seedlings</button></div>
+  </div>
+  <div class="task"><b>Log</b> <span class="muted" id="logCount">0 events</span>
+    <div class="row"><button id="dlJson">Download JSON</button><button id="dlCsv">Download CSV</button></div>
+  </div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
