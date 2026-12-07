@@ -12,12 +12,13 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const params = new URLSearchParams(location.search);
 const VARIANT = (params.get('variant') || 'A').toUpperCase() === 'B' ? 'B' : 'A';
 const CM = 0.01;
 const START_LEVEL = 0.1;
-const MODEL_VERSION = 'v3-1';  // bump when the GLB changes so browsers don't use a cached copy
+const MODEL_VERSION = 'v3-2';  // bump when the GLB changes so browsers don't use a cached copy
 
 // ---------------------------------------------------------------- renderer / scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -249,6 +250,34 @@ for (const k of [1, 2, 3]) {
 }
 S.slots[1].block = 'block_basil'; S.slots[2].block = 'block_mint'; S.slots[3].block = 'block_sage';
 S.blocks.block_basil.slot = 1; S.blocks.block_mint.slot = 2; S.blocks.block_sage.slot = 3;
+// Performance: every leaf was its own draw call (~150 visible). Merge each plant's leaves, stems and seedlings
+// into one mesh per part; per-leaf vertex ranges are kept so single leaves can still be harvested.
+function mergePlantParts(b) {
+  for (const part of ['__grown_leaves', '__grown_stems', '__seedling']) {
+    const meshes = b.node.children.filter((o) => o.isMesh && o.name.includes(part));
+    if (meshes.length < 2) continue;
+    const geos = [], ranges = [];
+    let start = 0;
+    for (const m of meshes) {
+      m.updateMatrix();
+      let g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      g.applyMatrix4(m.matrix);
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+      geos.push(g);
+      ranges.push({ start, count: g.attributes.position.count, harvested: false });
+      start += g.attributes.position.count;
+    }
+    const merged = new THREE.Mesh(mergeGeometries(geos, false), meshes[0].material);
+    merged.name = b.node.name + part + '_merged';
+    merged.castShadow = merged.receiveShadow = true;
+    merged.userData.ranges = ranges;
+    merged.visible = meshes[0].visible;
+    for (const m of meshes) b.node.remove(m);
+    b.node.add(merged);
+  }
+}
+for (const b of Object.values(S.blocks)) mergePlantParts(b);
 for (const b of Object.values(S.blocks)) applyStage(b, b.stage, 1);
 
 function applyStage(b, stage, grow = 1) {
@@ -322,10 +351,17 @@ function toggleLid() { S.lidOpen = !S.lidOpen; sfx.click(); logEvent(S.lidOpen ?
 function harvestLeaf(hit) {
   const b = S.blocks[hit.name];
   if (!b || b.stage !== 'grown' || !hit.leaf) return false;
-  let left = 0; b.node.traverse((o) => { if (o.isMesh && /__grown_leaves/.test(o.name) && o.visible) left++; });
-  if (left <= 3) { toast('Leave a few leaves so it keeps growing'); return true; }
-  const leaf = hit.leaf; leaf.userData.harvested = true;
-  fallers.push({ obj: leaf, t: 0 });
+  const leaf = hit.leaf, ranges = leaf.userData.ranges;
+  if (!ranges || hit.faceIndex == null) return false;
+  const v = hit.faceIndex * 3;
+  const r = ranges.find((q) => v >= q.start && v < q.start + q.count);
+  if (!r || r.harvested) return false;
+  if (ranges.filter((q) => !q.harvested).length <= 3) { toast('Leave a few leaves so it keeps growing'); return true; }
+  r.harvested = true;
+  const pos = leaf.geometry.attributes.position;
+  const x = pos.getX(r.start), y = pos.getY(r.start), z = pos.getZ(r.start);
+  for (let i = r.start; i < r.start + r.count; i++) pos.setXYZ(i, x, y, z);   // collapse the leaf
+  pos.needsUpdate = true; leaf.geometry.computeBoundingSphere();
   S.harvested++; $('facHarvest').textContent = S.harvested;
   sfx.blip(); logEvent('harvest_leaf', hit.name);
   return true;
@@ -524,7 +560,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   const hits = hitsFromRay(ray);
   const h = hits[0];
   const hit = h ? classify(h.object) : { kind: 'none', name: '' };
-  hit.uv = h?.uv;
+  hit.uv = h?.uv; hit.faceIndex = h?.faceIndex;
   press = { hit, x: e.clientX, y: e.clientY, dragging: false };
   renderer.domElement.setPointerCapture(e.pointerId);
 });
@@ -652,7 +688,7 @@ function vrStart(hand) {
   if (!hit && !hand.isHand) {
     const ray = new THREE.Ray(wpos(hand.ctrl), new THREE.Vector3(0, 0, -1).applyQuaternion(hand.ctrl.getWorldQuaternion(tmpQ)));
     const h = hitsFromRay(ray)[0];
-    if (h && h.distance < 2) { hit = classify(h.object); uv = h.uv; }
+    if (h && h.distance < 2) { hit = classify(h.object); uv = h.uv; hit.faceIndex = h.faceIndex; }
   }
   if (!hit) return;
   hit.uv = uv;
@@ -706,8 +742,25 @@ function vrFrame(hand, dt) {
   }
 }
 
-renderer.xr.addEventListener('sessionstart', () => { setGlass(false); sun.shadow.mapSize.set(1024, 1024); sun.shadow.map?.dispose(); sun.shadow.map = null; logEvent('vr_start'); $('phonePanel').style.display = 'none'; });
-renderer.xr.addEventListener('sessionend', () => { setGlass(true); sun.shadow.mapSize.set(4096, 4096); sun.shadow.map?.dispose(); sun.shadow.map = null; logEvent('vr_end'); });
+renderer.xr.addEventListener('sessionstart', () => { setGlass(false); setVRPerformance(true); logEvent('vr_start'); $('phonePanel').style.display = 'none'; });
+renderer.xr.addEventListener('sessionend', () => { setGlass(true); setVRPerformance(false); logEvent('vr_end'); });
+// Quest 2 budget: no shadow pass, no clearcoat/sheen shaders, 2 lights instead of 4, foveated rendering, 72 Hz.
+const physSaved = new Map();
+function setVRPerformance(on) {
+  sun.castShadow = !on; fill.visible = !on; ledSpot.visible = !on;
+  gltfRoot.traverse((o) => {
+    if (!o.isMesh || !o.material.isMeshPhysicalMaterial) return;
+    const m = o.material;
+    if (on) { if (!physSaved.has(m)) physSaved.set(m, { clearcoat: m.clearcoat, sheen: m.sheen }); m.clearcoat = 0; m.sheen = 0; }
+    else if (physSaved.has(m)) Object.assign(m, physSaved.get(m));
+    m.needsUpdate = true;
+  });
+  if (on) {
+    renderer.xr.setFoveation(1);
+    const session = renderer.xr.getSession();
+    if (session?.updateTargetFrameRate && session.supportedFrameRates?.includes?.(72)) session.updateTargetFrameRate(72).catch(() => {});
+  }
+}
 $('vrSlot').appendChild(VRButton.createButton(renderer, { optionalFeatures: ['local-floor', 'hand-tracking'] }));
 const vrb = $('vrSlot').querySelector('button'); if (vrb) { vrb.style.position = 'static'; vrb.style.transform = 'none'; vrb.style.left = 'auto'; vrb.style.bottom = 'auto'; vrb.className = 'primary'; vrb.style.width = 'auto'; vrb.style.padding = '7px 14px'; vrb.style.font = 'inherit'; vrb.style.borderRadius = '999px'; }
 
@@ -944,4 +997,4 @@ renderer.setAnimationLoop((now) => {
   }
   if (renderer.xr.isPresenting || lowQ) renderer.render(scene, camera); else composer.render();
 });
-window.verdi = { S, N, log, world, camera, controls, trackedHands, handFrame, vrStart, vrEnd };  // for debugging in the console
+window.verdi = { S, N, log, world, camera, controls, trackedHands, handFrame, vrStart, vrEnd, setVRPerformance, renderer };  // for debugging in the console

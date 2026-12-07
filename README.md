@@ -11,7 +11,7 @@ Built from `../MODEL_SPEC_INTERACTIVE.md`.
 | `verdi_interactive.sculta` | Geometry source (Sculta). |
 | `postprocess.py` | Turns Sculta's flat GLB into the interactive one: UVs, crease-aware normals, embedded textures (with oak clearcoat and felt / sage sheen), pivots, parenting, extras, empties, clips. |
 | `gen_screens.py` | Draws the phone pages. |
-| `build.sh` | Rebuilds the GLB and the screens. Run `python gen_textures.py` first if you change the textures. After a rebuild, bump `MODEL_VERSION` in `app.js` so browsers don't show a cached copy. |
+| `build.sh` | Rebuilds the GLB and the screens. Run `python gen_textures.py` first if you change the textures. After a rebuild, bump `MODEL_VERSION` in `app.js` and the `app.js?v=` number in `index.html`, so browsers (and the Quest) don't show a cached copy. |
 
 ## Run it
 
@@ -27,7 +27,7 @@ Then open:
 - add `&facilitator=1`, or press **F**, for the facilitator panel
 - add `&quality=low` to switch off ambient occlusion on slow laptops
 
-On desktop the viewer uses ambient occlusion, 4K soft shadows and refractive glass and water. In VR it switches to lighter settings automatically.
+On desktop the viewer uses ambient occlusion, 4K soft shadows and refractive glass and water. In VR it switches to a Quest 2 performance mode automatically: no shadows, no clearcoat or sheen, 2 lights, foveated rendering, 72 Hz. Each plant's leaves are merged into one mesh, so the whole scene is about 65 draw calls instead of 212.
 
 Three.js loads from a CDN, so the machine needs internet.
 
