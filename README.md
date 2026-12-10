@@ -13,6 +13,26 @@ Built from `../MODEL_SPEC_INTERACTIVE.md`.
 | `gen_screens.py` | Draws the phone pages. |
 | `build.sh` | Rebuilds the GLB and the screens. Run `python gen_textures.py` first if you change the textures. After a rebuild, bump `MODEL_VERSION` in `app.js` and the `app.js?v=` number in `index.html`, so browsers (and the Quest) don't show a cached copy. |
 
+## v4: pots and lids (current)
+
+What changed from v3:
+- **Supermarket basil:** a basil in a terracotta plastic pot replaces the spare block on the counter.
+- **Root balls:** basil, mint and sage in the device sit on root balls too. The roots show once a plant is out of its pot or slot.
+- **Round slots with split oak lids:** each slot has a two-part lid that closes around the stems. Click or tap the lid (or the rim) and both halves swing up; click again to close. Clicking a plant in an open slot also closes the lid.
+- **Swap flow:**
+  1. Open the lid.
+  2. Lift the old plant out.
+  3. Drag the basil out of its pot (it comes out as a root ball).
+  4. Hold it over the open slot until the green outline shows, and let go.
+  5. Close the lid.
+
+  You can also put a plant back into the empty pot.
+- **Wrong tries:** pulling a plant out, or dropping one onto a slot, while the lid is closed counts as a wrong try.
+- **Removed:** the spring trays, the monthly box and the seedling time-lapse.
+- **Objects:** `slot_N_lid_l` / `slot_N_lid_r` (hinges), `plant_basil|mint|sage|new_basil`, `pot_new_basil`, `snap_slot_N`, `snap_pot_new_basil`, `nfc_zone_plant_*`, `nfc_zone_pot_new_basil`. The glTF clips are `lidN_l/r_open|close`.
+
+Older versions are git tags: `v1-interactive`, `v2-textures`, `v3-hands`, `v3.1-vr-perf`.
+
 ## Run it
 
 The page has to be served over http. Opening the file directly doesn't work. From this folder:

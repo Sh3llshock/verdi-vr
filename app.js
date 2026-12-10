@@ -18,7 +18,8 @@ const params = new URLSearchParams(location.search);
 const VARIANT = (params.get('variant') || 'A').toUpperCase() === 'B' ? 'B' : 'A';
 const CM = 0.01;
 const START_LEVEL = 0.1;
-const MODEL_VERSION = 'v3-2';  // bump when the GLB changes so browsers don't use a cached copy
+const MODEL_VERSION = 'v4-5';
+const ROOT_H = 6.5 * CM;   // root ball height (plants sit on their root ball, pivot = bottom centre)  // bump when the GLB changes so browsers don't use a cached copy
 
 // ---------------------------------------------------------------- renderer / scene
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -233,23 +234,31 @@ const HERB_NAME = { basil: 'Basil', mint: 'Mint', sage: 'Sage' };
 gltfRoot.traverse((o) => {
   if (!o.isMesh || !/__label/.test(o.name)) return;
   const blockName = o.name.split('__')[0];
-  if (blockName === 'monthly_box_lid') planeFromBox(o, new THREE.MeshStandardMaterial({ map: labelTexture(['Your December box', 'basil · mint · sage'], '#F4EFE6', false), roughness: 0.8 }));
-  else planeFromBox(o, new THREE.MeshStandardMaterial({ map: labelTexture([HERB_NAME[N[blockName].userData.herb] || ''], '#CDB79A'), roughness: 0.9 }));
+  planeFromBox(o, new THREE.MeshStandardMaterial({ map: labelTexture([HERB_NAME[N[blockName].userData.herb] || ''], blockName.startsWith('pot_') ? '#F4EFE6' : '#CDB79A'), roughness: 0.85 }));
 });
 const screenMat = new THREE.MeshBasicMaterial({ toneMapped: false });
 N.phone_screen.traverse((o) => { if (o.isMesh) planeFromBox(o, screenMat); });
 
-// blocks + slots
+// plants (S.blocks), pots, slots with split lids
+S.pots = {};
 for (const name of Object.keys(N)) {
   const o = N[name];
-  if (o.userData?.interact === 'grab' && name.startsWith('block_')) S.blocks[name] = { node: o, stage: o.userData.stage, slot: null };
+  if (o.userData?.interact === 'grab' && name.startsWith('plant_')) S.blocks[name] = { node: o, stage: o.userData.stage, slot: null, pot: null };
+  if (o.userData?.container && name.startsWith('pot_')) S.pots[name] = { node: o, plant: null, snap: N['snap_' + name] };
 }
 for (const k of [1, 2, 3]) {
-  const tray = N['slot_' + k + '_tray'];
-  S.slots[k] = { k, tray, snap: N['snap_slot_' + k], base: tray.position.y, off: 0, anim: null, raised: false, block: null };
+  S.slots[k] = { k, lidL: N[`slot_${k}_lid_l`], lidR: N[`slot_${k}_lid_r`], snap: N['snap_slot_' + k], open: false, t: 0, block: null };
 }
-S.slots[1].block = 'block_basil'; S.slots[2].block = 'block_mint'; S.slots[3].block = 'block_sage';
-S.blocks.block_basil.slot = 1; S.blocks.block_mint.slot = 2; S.blocks.block_sage.slot = 3;
+S.slots[1].block = 'plant_basil'; S.slots[2].block = 'plant_mint'; S.slots[3].block = 'plant_sage';
+S.blocks.plant_basil.slot = 1; S.blocks.plant_mint.slot = 2; S.blocks.plant_sage.slot = 3;
+S.pots.pot_new_basil.plant = 'plant_new_basil'; S.blocks.plant_new_basil.pot = 'pot_new_basil';
+// roots only show when a plant is out of its pot / slot (inside, they'd poke through the walls)
+function updateRoots(name) {
+  const b = S.blocks[name]; if (!b) return;
+  b.node.traverse((o) => { if (/__roots/.test(o.name)) o.visible = !b.slot && !b.pot; });
+}
+for (const n of Object.keys(S.blocks)) updateRoots(n);
+$('timelapse').style.display = 'none';   // v4: every plant arrives grown
 // Performance: every leaf was its own draw call (~150 visible). Merge each plant's leaves, stems and seedlings
 // into one mesh per part; per-leaf vertex ranges are kept so single leaves can still be harvested.
 function mergePlantParts(b) {
@@ -289,7 +298,7 @@ function applyStage(b, stage, grow = 1) {
 }
 
 // ghost outline for snapping
-ghost = new THREE.Mesh(new THREE.BoxGeometry(5.5 * CM, 7.6 * CM, 5.5 * CM).translate(0, 3.8 * CM, 0),
+ghost = new THREE.Mesh(new THREE.CylinderGeometry(3.45 * CM, 2.6 * CM, 6.5 * CM, 32).translate(0, 3.25 * CM, 0),
   new THREE.MeshBasicMaterial({ color: 0x8fa58a, transparent: true, opacity: 0.35, depthWrite: false }));
 ghost.add(new THREE.LineSegments(new THREE.EdgesGeometry(ghost.geometry), new THREE.LineBasicMaterial({ color: 0x5f7d5a })));
 ghost.visible = false; world.add(ghost);
@@ -303,14 +312,15 @@ refreshStatic();
 function isShown(o) { while (o) { if (!o.visible) return false; o = o.parent; } return true; }
 
 // ---------------------------------------------------------------- what did we hit?
-const TARGETS = ['drawer', 'carafe', 'phone_screen', 'phone', 'light_bar', 'monthly_box_lid', 'nfc_zone_device'];
+const TARGETS = ['drawer', 'carafe', 'phone_screen', 'phone', 'light_bar', 'nfc_zone_device'];
 function classify(obj) {
   let o = obj;
   let leaf = null;
   while (o && o !== gltfRoot) {
     if (/__grown_leaves/.test(o.name) && o.isMesh) leaf = o;
     if (S.blocks[o.name]) return { kind: 'block', name: o.name, leaf, mesh: obj };
-    if (/^slot_\d_tray$/.test(o.name)) return { kind: 'tray', name: o.name, mesh: obj };
+    if (/^slot_\d_lid_[lr]$/.test(o.name)) return { kind: 'lid', name: o.name, slot: +o.name[5], mesh: obj };
+    if (S.pots[o.name]) return { kind: 'pot', name: o.name, mesh: obj };
     if (TARGETS.includes(o.name)) return { kind: o.name, name: o.name, mesh: obj };
     o = o.parent;
   }
@@ -320,34 +330,22 @@ function partLabel(hit) { const n = hit.mesh?.name || ''; return n.replace(/_mes
 
 // ---------------------------------------------------------------- actions
 function slotOfBlock(name) { return S.blocks[name]?.slot ? S.slots[S.blocks[name].slot] : null; }
-function animateTray(slot, kind) {
-  const from = slot.off;
-  const keys = kind === 'pop' ? [[0, from], [0.08, -0.5], [0.48, 4]] : [[0, from], [0.25, -0.5], [0.35, 0]];
-  slot.anim = { t: 0, keys };
-  slot.raised = kind === 'pop';
-  sfx.click();
+function toggleSlotLid(k, source) {
+  const s = S.slots[k];
+  s.open = !s.open; sfx.click(); haptic(source, 0.4, 40);
+  logEvent(s.open ? 'slot_lid_open' : 'slot_lid_close', `slot ${k} (${s.block || 'empty'})`);
+  if (!s.open && s.block) S.blink = performance.now();   // status light blinks twice: plant is in
 }
-function pressBlock(name, source) {
+function pressBlock(name, source) {   // a click / short press on a plant
   const slot = slotOfBlock(name);
-  if (!slot) { logEvent('press_loose_block', name); return; }
-  if (slot.anim) return;
-  if (!slot.raised) { animateTray(slot, 'pop'); logEvent('tray_pop', `slot ${slot.k} (${name})`); haptic(source, 0.4, 40); }
-  else {
-    animateTray(slot, 'lock'); logEvent('tray_lock', `slot ${slot.k} (${name})`); haptic(source, 0.6, 60);
-    S.blink = performance.now();
-  }
-}
-function pressTray(slotK) {
-  const slot = S.slots[slotK];
-  if (!slot.block) { logEvent('press_empty_tray', 'slot ' + slotK); toast('Put a block in first'); return; }
-  pressBlock(slot.block);
+  if (slot && slot.open) { toggleSlotLid(slot.k, source); return; }   // plant is in: close the lid around it
+  logEvent('click_plant', `${name}${slot ? ` in slot ${slot.k} (lid ${slot.open ? 'open' : 'closed'})` : ''}`);
 }
 function setDrawerTarget(open) { S.drawerTarget = open ? 10 : 0; sfx.slide(); logEvent(open ? 'drawer_open' : 'drawer_close', 'click'); }
 function cycleLight() {
   S.lightIdx = (S.lightIdx + 1) % 3; sfx.click();
   logEvent('light', ['on', 'dim', 'off'][S.lightIdx]);
 }
-function toggleLid() { S.lidOpen = !S.lidOpen; sfx.click(); logEvent(S.lidOpen ? 'lid_open' : 'lid_close'); }
 function harvestLeaf(hit) {
   const b = S.blocks[hit.name];
   if (!b || b.stage !== 'grown' || !hit.leaf) return false;
@@ -370,15 +368,14 @@ const fallers = [];
 
 // phone pages
 function devicePage() {
-  const inDevice = Object.entries(S.blocks).some(([n, b]) => b.slot && b.stage === 'seedling');
+  const inDevice = !!S.blocks.plant_new_basil?.slot;
   if (S.level < 0.2) return inDevice ? 'device_low_new_basil' : 'device_low';
   return inDevice ? 'device_new_basil' : 'device_ok';
 }
 function pageForBlock(name) {
+  if (S.pots[name]) return S.pots[name].node.userData.page;
   const b = S.blocks[name];
   if (!b) return 'idle';
-  if (b.stage === 'grown' && name.startsWith('block_box_')) return 'block_' + b.node.userData.herb;
-  if (b.stage === 'grown' && name === 'block_new_basil') return 'block_basil';
   return b.node.userData.page;
 }
 function showPage(page, how) {
@@ -428,11 +425,15 @@ function checkNfc(source) {
       if (!isShown(b.node)) continue;
       const zone = N['nfc_zone_' + name];
       const near = zone && p.distanceTo(wpos(zone)) < 0.03;
-      const top = wpos(b.node).add(new THREE.Vector3(0, 7.6 * CM, 0));
+      const top = wpos(b.node).add(new THREE.Vector3(0, ROOT_H, 0));
       const hd = Math.hypot(p.x - top.x, p.z - top.z);
       const above = p.y > top.y - 0.02 && p.y < top.y + 0.2;
       if (near || (hd < 0.035 && above)) { page = pageForBlock(name); label = name; break; }
     }
+  }
+  if (!page) for (const name of Object.keys(S.pots)) {
+    const zone = N['nfc_zone_' + name];
+    if (zone && isShown(zone.parent) && p.distanceTo(wpos(zone)) < 0.03) { page = pageForBlock(name); label = name; break; }
   }
   if (page && S.nfcLast !== label) { S.nfcLast = label; S.lastContentPage = page; showPage(page, 'nfc ' + label); sfx.blip(); haptic(source, 0.8, 120); }
   if (!page) S.nfcLast = null;
@@ -456,17 +457,23 @@ function beginDrag(hit, source) {
   if (hit.kind === 'drawer' && VARIANT === 'A') { drag = { kind: 'drawer', start: S.drawer, source }; S.drawerTarget = null; return true; }
   if (hit.kind === 'block') {
     const b = S.blocks[hit.name], slot = slotOfBlock(hit.name);
-    if (slot && !slot.raised) { logEvent('pull_locked_block', hit.name); toast('It’s locked in'); return false; }
-    if (slot && slot.anim) return false;
-    if (slot) { slot.block = null; b.slot = null; logEvent('block_removed', `${hit.name} from slot ${slot.k}`); }
-    else logEvent('block_grabbed', hit.name);
-    world.attach(b.node);
+    if (slot && !slot.open) { logEvent('pull_closed_slot', hit.name); toast('The lid is closed'); return false; }
+    if (slot) { slot.block = null; b.slot = null; logEvent('plant_removed', `${hit.name} from slot ${slot.k}`); }
+    else if (b.pot) { S.pots[b.pot].plant = null; logEvent('plant_out_of_pot', `${hit.name} from ${b.pot}`); b.pot = null; }
+    else logEvent('plant_grabbed', hit.name);
+    world.attach(b.node); updateRoots(hit.name);
     drag = { kind: 'free', name: hit.name, node: b.node, lift: 0.004, source };
+    return true;
+  }
+  if (hit.kind === 'pot') {
+    const pt = S.pots[hit.name];
+    world.attach(pt.node);
+    drag = { kind: 'free', name: hit.name, node: pt.node, lift: 0.002, source };
+    logEvent('pot_grabbed', `${hit.name} (${pt.plant || 'empty'})`);
     return true;
   }
   if (hit.kind === 'phone' || hit.kind === 'phone_screen') { world.attach(N.phone); drag = { kind: 'free', name: 'phone', node: N.phone, lift: 0.4 * CM + 0.006, source }; logEvent('phone_grabbed'); return true; }
   if (hit.kind === 'carafe') { world.attach(N.carafe); drag = { kind: 'free', name: 'carafe', node: N.carafe, lift: 11 * CM + 0.015, source }; logEvent('carafe_grabbed'); return true; }
-  if (hit.kind === 'monthly_box_lid') { toggleLid(); return false; }
   return false;
 }
 
@@ -478,10 +485,33 @@ function surfaceUnder(x, z, exclude) {
   return hits.length ? localOf(hits[0].point).y : 0;
 }
 
+function closedSlotNear(p) {
+  for (const s of S.slots.slice(1)) {
+    if (s.block || s.open) continue;
+    const q = localOf(wpos(s.snap));
+    if (Math.hypot(p.x - q.x, p.z - q.z) < 0.04) return s;
+  }
+  return null;
+}
+function freePotNear(p) {
+  for (const [name, pt] of Object.entries(S.pots)) {
+    if (pt.plant) continue;
+    const q = localOf(wpos(pt.snap));
+    if (Math.hypot(p.x - q.x, p.z - q.z) < 0.03) return name;
+  }
+  return null;
+}
+function snapTargetNear(p) {   // where a dragged plant would go: an open empty slot, or an empty pot
+  const s = freeSlotNear(p);
+  if (s) return { slot: s, pos: localOf(wpos(s.snap)) };
+  const pot = freePotNear(p);
+  if (pot) return { pot, pos: localOf(wpos(S.pots[pot].snap)) };
+  return null;
+}
 function freeSlotNear(p) {
   let best = null, bd = 0.03;
   for (const s of S.slots.slice(1)) {
-    if (s.block || !s.raised) continue;
+    if (s.block || !s.open) continue;
     const q = localOf(wpos(s.snap));
     const d = Math.hypot(p.x - q.x, p.z - q.z);
     if (d < bd) { bd = d; best = s; }
@@ -505,15 +535,25 @@ function updateDragFromPointer(ray) {
   let p;
   if (hits.length) p = localOf(hits[0].point);
   else { const hit = ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.9), new THREE.Vector3()); if (!hit) return; p = localOf(hit); }
+  // plants: aim at the slot opening / pot rim (where you look), not at what the ray hits deep inside the hole
+  if (S.blocks[drag.name]) {
+    for (const h of [0.154, 0.07]) {
+      const hp = ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -(0.9 + h)), new THREE.Vector3());
+      if (!hp) continue;
+      const lp = localOf(hp);
+      const t = snapTargetNear(lp);
+      if (t) { drag.node.position.set(t.pos.x, t.pos.y + 0.03, t.pos.z); drag.node.quaternion.identity(); ghost.visible = true; ghost.position.copy(t.pos); return; }
+    }
+  }
   p.y = surfaceUnder(p.x, p.z, drag.node);
   const node = drag.node;
   node.position.set(p.x, p.y + drag.lift, p.z);
   if (drag.name === 'carafe') drag.baseY = node.position.y;
   if (drag.name !== 'carafe') node.quaternion.identity();
-  if (drag.name.startsWith('block_')) {
-    const s = freeSlotNear(p);
-    ghost.visible = !!s;
-    if (s) ghost.position.copy(localOf(wpos(s.tray)));
+  if (S.blocks[drag.name]) {
+    const t = snapTargetNear(p);
+    ghost.visible = !!t;
+    if (t) ghost.position.copy(t.pos);
   }
 }
 
@@ -526,16 +566,28 @@ function endDrag() {
   } else {
     const node = drag.node;
     node.quaternion.identity();
-    if (drag.name.startsWith('block_')) {
-      const s = freeSlotNear(node.position);
-      if (s) {
-        s.tray.attach(node); node.position.set(0, 0, 0); node.quaternion.identity();
-        s.block = drag.name; S.blocks[drag.name].slot = s.k; sfx.click();
-        logEvent('block_inserted', `${drag.name} into slot ${s.k}`);
+    if (S.blocks[drag.name]) {
+      const b = S.blocks[drag.name];
+      const t = snapTargetNear(node.position);
+      if (t?.slot) {
+        node.position.copy(t.pos); node.quaternion.identity();
+        t.slot.block = drag.name; b.slot = t.slot.k; sfx.click();
+        logEvent('plant_inserted', `${drag.name} into slot ${t.slot.k}`);
+      } else if (t?.pot) {
+        const pt = S.pots[t.pot];
+        pt.node.attach(node); node.position.copy(pt.node.worldToLocal(wpos(pt.snap))); node.quaternion.identity();
+        pt.plant = drag.name; b.pot = t.pot; sfx.click();
+        logEvent('plant_into_pot', `${drag.name} into ${t.pot}`);
       } else {
+        const cs = closedSlotNear(node.position);
+        if (cs) { logEvent('drop_on_closed_slot', `${drag.name} on slot ${cs.k}`); toast('The lid is closed'); }
         node.position.y = surfaceUnder(node.position.x, node.position.z, node) + 0.0005;
-        logEvent('block_dropped', drag.name);
+        logEvent('plant_dropped', drag.name);
       }
+      updateRoots(drag.name);
+    } else if (S.pots[drag.name]) {
+      node.position.y = surfaceUnder(node.position.x, node.position.z, node) + 0.0005;
+      logEvent('pot_dropped', drag.name);
     } else if (drag.name === 'phone') {
       node.position.y = surfaceUnder(node.position.x, node.position.z, node) + 0.4 * CM;
     } else if (drag.name === 'carafe') {
@@ -560,7 +612,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   const hits = hitsFromRay(ray);
   const h = hits[0];
   const hit = h ? classify(h.object) : { kind: 'none', name: '' };
-  hit.uv = h?.uv; hit.faceIndex = h?.faceIndex;
+  hit.uv = h?.uv; hit.faceIndex = h?.faceIndex; hit.point = h?.point;
   press = { hit, x: e.clientX, y: e.clientY, dragging: false };
   renderer.domElement.setPointerCapture(e.pointerId);
 });
@@ -590,15 +642,24 @@ function clickAction(hit, source) {
     case 'block':
       if (/__label/.test(hit.mesh?.name || '') && hit.uv && hit.uv.y < 0.32) { const page = pageForBlock(hit.name); S.lastContentPage = page; showPage(page, 'click nfc mark'); sfx.blip(); return; }
       pressBlock(hit.name, source); return;
-    case 'tray': pressTray(+hit.name[5]); return;
+    case 'lid': toggleSlotLid(hit.slot, source); return;
+    case 'pot':
+      if (/__label/.test(hit.mesh?.name || '') && hit.uv && hit.uv.y < 0.32) { const page = pageForBlock(hit.name); S.lastContentPage = page; showPage(page, 'click nfc mark'); sfx.blip(); return; }
+      logEvent('click_pot', hit.name); return;
     case 'drawer': if (VARIANT === 'A') setDrawerTarget(S.drawer < 5); return;
     case 'light_bar': cycleLight(); return;
-    case 'monthly_box_lid': toggleLid(); return;
     case 'phone_screen': if (hit.uv && tapScreenUV(hit.uv, 'click 3d')) return; openPhonePanel(); return;
     case 'phone': openPhonePanel(); return;
     case 'nfc_zone_device': { const page = devicePage(); S.lastContentPage = page; showPage(page, 'click nfc mark'); sfx.blip(); return; }
     case 'carafe': toast('Drag the carafe to pour'); logEvent('click_carafe'); return;
-    default: logEvent('miss', partLabel(hit) || 'background');
+    default: {
+      if (hit.point && /^(rims|oak_top)/.test(partLabel(hit))) {
+        const lp = localOf(hit.point);
+        const s = S.slots.slice(1).find((q) => { const c = localOf(wpos(q.snap)); return Math.hypot(lp.x - c.x, lp.z - c.z) < 0.044; });
+        if (s) { toggleSlotLid(s.k, source); return; }
+      }
+      logEvent('miss', partLabel(hit) || 'background');
+    }
   }
 }
 
@@ -673,11 +734,17 @@ function nearestGrabbable(p) {
   // closest interactive thing within 7 cm of the grip
   let best = null, bd = 0.07;
   const consider = (kind, name, node, pt) => { const d = p.distanceTo(pt); if (d < bd) { bd = d; best = { kind, name, node }; } };
-  for (const [name, b] of Object.entries(S.blocks)) if (isShown(b.node)) consider('block', name, b.node, wpos(b.node).add(new THREE.Vector3(0, 6 * CM, 0)));
+  for (const [name, b] of Object.entries(S.blocks)) if (isShown(b.node)) consider('block', name, b.node, wpos(b.node).add(new THREE.Vector3(0, ROOT_H + 3 * CM, 0)));
+  for (const [name, pt] of Object.entries(S.pots)) consider('pot', name, pt.node, wpos(pt.node).add(new THREE.Vector3(0, 3.5 * CM, 0)));
   consider('phone', 'phone', N.phone, wpos(N.phone));
   consider('carafe', 'carafe', N.carafe, wpos(N.carafe));
   if (VARIANT === 'A') consider('drawer', 'drawer', N.drawer, wpos(N.drawer));
-  consider('monthly_box_lid', 'monthly_box_lid', N.monthly_box_lid, wpos(N.monthly_box_lid).add(new THREE.Vector3(0, 0, 5 * CM)));
+  // a pinch / trigger right on a closed lid opens it (open lids are up in the air: use the slot centre)
+  for (const s of S.slots.slice(1)) {
+    const c = wpos(s.snap).add(new THREE.Vector3(0, 7.2 * CM, 0));
+    const d = p.distanceTo(c);
+    if (d < Math.min(bd, 0.045)) { bd = d; best = { kind: 'lid', name: `slot_${s.k}_lid_l`, slot: s.k, node: s.lidL }; }
+  }
   return best;
 }
 function vrStart(hand) {
@@ -724,18 +791,17 @@ function vrFrame(hand, dt) {
   if (hand.held?.kind === 'drawer') S.drawer = clamp(hand.held.start + (localOf(gp).z - hand.held.z0) / CM, 0, 10);
   if (hand.held?.kind === 'free') {
     const n = hand.held.name;
-    if (n.startsWith('block_')) { const p = localOf(wpos(hand.held.node)); const s = freeSlotNear(p); ghost.visible = !!s; if (s) ghost.position.copy(localOf(wpos(s.tray))); }
+    if (S.blocks[n]) { const p = localOf(wpos(hand.held.node)); const t = snapTargetNear(p); ghost.visible = !!t; if (t) ghost.position.copy(t.pos); }
   }
-  // press a block down with the hand (no button needed)
+  // tap a lid with the hand / index fingertip (moving down onto it) to open or close it
   hand.cool -= dt;
   if (!hand.held && hand.cool <= 0) {
-    const lp = localOf(hand.tip ? wpos(hand.tip) : gp);   // tracked hands press with the index fingertip
+    const lp = localOf(hand.tip ? wpos(hand.tip) : gp);
     for (const s of S.slots.slice(1)) {
-      if (!s.block) continue;
-      const top = localOf(wpos(s.tray)).y + 7.6 * CM;
-      const q = localOf(wpos(s.tray));
-      if (Math.hypot(lp.x - q.x, lp.z - q.z) < 0.03 && hand.lastY !== null && hand.lastY > top + 0.01 && lp.y <= top + 0.01) {
-        pressBlock(s.block, hand.source); hand.cool = 0.8; break;
+      const q = localOf(wpos(s.snap));
+      const top = q.y + 7.4 * CM;
+      if (Math.hypot(lp.x - q.x, lp.z - q.z) < 0.04 && hand.lastY !== null && hand.lastY > top + 0.01 && lp.y <= top + 0.01) {
+        toggleSlotLid(s.k, hand.source); hand.cool = 0.8; break;
       }
     }
     hand.lastY = lp.y;
@@ -854,21 +920,12 @@ function updateDrawer(dt) {
   N.drawer.userData.z0 ??= N.drawer.position.z;
   N.drawer.position.z = N.drawer.userData.z0 + S.drawer * CM;
 }
-function updateTrays(dt) {
+function updateLids(dt) {
   for (const s of S.slots.slice(1)) {
-    if (s.anim) {
-      s.anim.t += dt;
-      const k = s.anim.keys; let v = k[k.length - 1][1];
-      for (let i = 1; i < k.length; i++) if (s.anim.t <= k[i][0]) { const u = (s.anim.t - k[i - 1][0]) / (k[i][0] - k[i - 1][0]); v = k[i - 1][1] + (k[i][1] - k[i - 1][1]) * easeOut(u); break; }
-      s.off = v;
-      if (s.anim.t >= k[k.length - 1][0]) s.anim = null;
-    }
-    s.tray.position.y = s.base + s.off * CM;
+    s.t = clamp(s.t + (s.open ? dt : -dt) / 0.45, 0, 1);
+    const a = THREE.MathUtils.degToRad(100) * easeOut(s.t);
+    s.lidL.rotation.z = a; s.lidR.rotation.z = -a;
   }
-}
-function updateLid(dt) {
-  S.lidT = clamp(S.lidT + (S.lidOpen ? dt : -dt) / 0.7, 0, 1);
-  N.monthly_box_lid.rotation.x = THREE.MathUtils.degToRad(-110) * easeOut(S.lidT);
 }
 function updateLight() {
   const lv = [1, 0.3, 0][S.lightIdx];
@@ -895,7 +952,7 @@ function updateFallers(dt) {
 // ---------------------------------------------------------------- tasks (facilitator)
 const TASKS = [
   { id: 1, title: '1. Refill', prompt: '“The box tells you it needs something. Fix it.”' },
-  { id: 2, title: '2. Swap', prompt: '“Swap the mint for the new basil block.”' },
+  { id: 2, title: '2. Swap', prompt: '“Swap the mint for the new basil plant.”' },
   { id: 3, title: '3. Check', prompt: '“Find out when your basil is ready.”' },
 ];
 const taskState = {};
@@ -924,10 +981,10 @@ function renderTasks() {
 function activeTask() { return TASKS.map((t) => taskState[t.id]).find((s) => s?.start && !s.end); }
 function checkTasks(type, detail) {
   const act = activeTask();
-  if (act && ['miss', 'pull_locked_block', 'press_loose_block', 'press_empty_tray', 'click_carafe'].includes(type)) act.wrong++;
+  if (act && ['miss', 'pull_closed_slot', 'drop_on_closed_slot', 'click_carafe'].includes(type)) act.wrong++;
   const auto = (id) => { const st = taskState[id]; if (st?.start && !st.end && !st.auto) { st.auto = (performance.now() - st.start) / 1000; log.push({ t_s: +((performance.now() - T0) / 1000).toFixed(2), variant: VARIANT, type: 'task_auto_done', detail: `${id} ${st.auto.toFixed(1)}s` }); } };
   if (type === 'level_above_20' || (type === 'drawer_close' && S.level >= 0.2) || (type === 'drawer_drag' && S.drawer < 2 && S.level >= 0.2)) auto(1);
-  if (type === 'tray_lock' && /block_new_basil/.test(detail) && !S.blocks.block_mint.slot) auto(2);
+  if (type === 'slot_lid_close' && /plant_new_basil/.test(detail) && !S.blocks.plant_mint.slot) auto(2);
   if (type === 'phone_page' && /^block_(new_)?basil/.test(detail)) auto(3);
   if ($('fac').style.display === 'block') renderTasks();
 }
@@ -985,7 +1042,7 @@ renderer.setAnimationLoop((now) => {
   if (!renderer.xr.isPresenting) controls.update();
   for (const h of hands) if (h.source) vrFrame(h, dt);
   for (const th of trackedHands) if (th.source) handFrame(th, dt);
-  updateDrawer(dt); updateTrays(dt); updateLid(dt); updateLight(); updatePour(dt); updateWater(); updateStatus(now);
+  updateDrawer(dt); updateLids(dt); updateLight(); updatePour(dt); updateWater(); updateStatus(now);
   updateGrowing(dt); updateFallers(dt);
   const phoneHolder = [...hands, ...trackedHands].find((h) => h.held?.name === 'phone');
   if (drag?.name === 'phone' || phoneHolder) checkNfc(phoneHolder?.isHand ? null : phoneHolder?.source);
